@@ -70,7 +70,7 @@
             })();
         }
 
-        // Matrix rain background that gathers around the cursor
+        // Matrix rain background that bends and glitches around the cursor
         var rainCanvas = document.querySelector(".matrix-bg");
         if (rainCanvas && rainCanvas.getContext && !reduceMotion) {
             startMatrixRain(rainCanvas);
@@ -121,14 +121,15 @@
 
     function startMatrixRain(canvas) {
         var ctx = canvas.getContext("2d");
-        var glyphs = "アイウエオカキクケコサシスセソ" +
-            "タチツテトナニヌネノ0123456789<>/{}[]=+*";
+        var glyphs = "\u30a2\u30a4\u30a6\u30a8\u30aa\u30ab\u30ad\u30af\u30b1\u30b3\u30b5\u30b7\u30b9\u30bb\u30bd" +
+            "\u30bf\u30c1\u30c4\u30c6\u30c8\u30ca\u30cb\u30cc\u30cd\u30ce0123456789<>/{}[]=+*";
         var size = 18;          // column width and glyph size, in CSS pixels
-        var radius = 140;       // how far from the cursor the rain "sticks"
+        var radius = 170;       // how far from the cursor the lines bend
+        var ratio = 1;
         var width = 0;
         var height = 0;
         var drops = [];
-        var mouse = { x: -9999, y: -9999, active: false };
+        var mouse = { x: -9999, y: -9999, active: false, energy: 0 };
         var last = 0;
 
         function randomGlyph() {
@@ -136,7 +137,7 @@
         }
 
         function resize() {
-            var ratio = Math.min(window.devicePixelRatio || 1, 2);
+            ratio = Math.min(window.devicePixelRatio || 1, 2);
             width = window.innerWidth;
             height = window.innerHeight;
             canvas.width = Math.floor(width * ratio);
@@ -155,6 +156,42 @@
             }
         }
 
+        // Push a point away from the cursor, like a lens bending the rain around it
+        function warp(x, y) {
+            if (!mouse.active) {
+                return { x: x, y: y, pull: 0 };
+            }
+            var dx = x - mouse.x;
+            var dy = y - mouse.y;
+            var dist = Math.sqrt(dx * dx + dy * dy) || 1;
+            if (dist >= radius) {
+                return { x: x, y: y, pull: 0 };
+            }
+            var pull = 1 - dist / radius;            // 0 at the edge, 1 at the cursor
+            var push = pull * pull * radius * 0.55;   // strongest close to the cursor
+            return {
+                x: x + (dx / dist) * push,
+                y: y + (dy / dist) * push * 0.6,
+                pull: pull
+            };
+        }
+
+        // Glitch: shift a thin horizontal slice of the canvas sideways
+        function sliceGlitch() {
+            var bandH = 4 + Math.random() * 18;
+            var y = mouse.y + (Math.random() - 0.5) * radius * 1.4;
+            var shift = (Math.random() - 0.5) * 40 * (0.4 + mouse.energy);
+            var sy = Math.max(0, Math.floor(y * ratio));
+            var sh = Math.min(canvas.height - sy, Math.floor(bandH * ratio));
+            if (sh <= 0) {
+                return;
+            }
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(canvas, 0, sy, canvas.width, sh, Math.round(shift * ratio), sy, canvas.width, sh);
+            ctx.restore();
+        }
+
         function frame(time) {
             requestAnimationFrame(frame);
             if (document.hidden || time - last < 33) {
@@ -162,7 +199,7 @@
             }
             last = time;
 
-            // Fade the previous frame to leave trails
+            // Fade the previous frame to leave trails (the trails are what make the lines look bent)
             ctx.fillStyle = "rgba(13, 17, 23, 0.11)";
             ctx.fillRect(0, 0, width, height);
             ctx.font = size + "px ui-monospace, Consolas, monospace";
@@ -170,24 +207,26 @@
 
             for (var c = 0; c < drops.length; c++) {
                 var drop = drops[c];
-                var x = c * size + size / 2;
-                var dx = x - mouse.x;
-                var dy = drop.y - mouse.y;
-                var dist = Math.sqrt(dx * dx + dy * dy);
-                var near = mouse.active && dist < radius;
-                var step = drop.speed * size * 0.5;
+                var glyph = randomGlyph();
+                var pos = warp(c * size + size / 2, drop.y);
 
-                if (near) {
-                    // Sticky: the closer to the cursor, the slower the drop falls
-                    var pull = 1 - dist / radius;
-                    step *= Math.max(0.04, 1 - pull * 1.15);
-                    ctx.fillStyle = pull > 0.55 ? "#d2f8d6" : "#7ee787";
+                if (pos.pull > 0) {
+                    // Jitter and split colours near the cursor for a glitchy look
+                    var jitter = Math.random() < 0.35 ? (Math.random() - 0.5) * 10 * pos.pull : 0;
+                    var gx = pos.x + jitter;
+                    var split = 1 + pos.pull * 3;
+                    ctx.fillStyle = "rgba(255, 60, 110, " + (0.55 * pos.pull) + ")";
+                    ctx.fillText(glyph, gx - split, pos.y);
+                    ctx.fillStyle = "rgba(60, 200, 255, " + (0.55 * pos.pull) + ")";
+                    ctx.fillText(glyph, gx + split, pos.y);
+                    ctx.fillStyle = pos.pull > 0.5 ? "#d2f8d6" : "#7ee787";
+                    ctx.fillText(glyph, gx, pos.y);
                 } else {
                     ctx.fillStyle = Math.random() > 0.975 ? "#aff5b4" : "#3fb950";
+                    ctx.fillText(glyph, pos.x, pos.y);
                 }
 
-                ctx.fillText(randomGlyph(), x, drop.y);
-                drop.y += step;
+                drop.y += drop.speed * size * 0.5;
 
                 if (drop.y > height + size && Math.random() > 0.96) {
                     drop.y = Math.random() * -200;
@@ -195,25 +234,24 @@
                 }
             }
 
-            // A few glyphs cling around the cursor while it is on the page
-            if (mouse.active) {
-                for (var g = 0; g < 4; g++) {
-                    var angle = Math.random() * Math.PI * 2;
-                    var r = Math.random() * radius * 0.45;
-                    var gx = Math.round((mouse.x + Math.cos(angle) * r) / size) * size + size / 2;
-                    var gy = mouse.y + Math.sin(angle) * r;
-                    ctx.fillStyle = "#7ee787";
-                    ctx.fillText(randomGlyph(), gx, gy);
-                }
+            // Occasional tearing near the cursor; more often while the mouse is moving fast
+            if (mouse.active && Math.random() < 0.12 + mouse.energy * 0.5) {
+                sliceGlitch();
             }
+            mouse.energy *= 0.9;
         }
 
         window.addEventListener("pointermove", function (event) {
-            if (event.pointerType === "mouse") {
-                mouse.x = event.clientX;
-                mouse.y = event.clientY;
-                mouse.active = true;
+            if (event.pointerType !== "mouse") {
+                return;
             }
+            if (mouse.active) {
+                var moved = Math.abs(event.clientX - mouse.x) + Math.abs(event.clientY - mouse.y);
+                mouse.energy = Math.min(1, mouse.energy + moved / 300);
+            }
+            mouse.x = event.clientX;
+            mouse.y = event.clientY;
+            mouse.active = true;
         }, { passive: true });
 
         document.documentElement.addEventListener("mouseleave", function () {
